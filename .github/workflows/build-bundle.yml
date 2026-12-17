@@ -1,0 +1,158 @@
+name: build-bundle
+
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: "网页生成的唯一请求 ID（用于定位本次运行）"
+        required: true
+        type: string
+      repo:
+        description: "要打包的仓库 owner/name（留空 = 本仓库；外部仓库需公开）"
+        required: false
+        default: ""
+        type: string
+      ref:
+        description: "要打包的分支"
+        required: false
+        default: "main"
+        type: string
+      mode:
+        description: "full=全量历史；incremental=自 base 之后的增量"
+        required: true
+        default: full
+        type: choice
+        options: [full, incremental]
+      base:
+        description: "增量起点 commit（不含该提交本身），incremental 模式必填"
+        required: false
+        default: ""
+        type: string
+
+run-name: "bundle [${{ inputs.request_id }}] ${{ inputs.mode }} ${{ inputs.repo || github.repository }}@${{ inputs.ref }}"
+
+permissions:
+  contents: write
+
+# 串行执行，避免并发覆盖 Release 产物
+concurrency:
+  group: build-bundle
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone source (full history)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_REPO: ${{ inputs.repo }}
+          INPUT_REF: ${{ inputs.ref }}
+          CURRENT_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          REPO="${INPUT_REPO:-$CURRENT_REPO}"
+          REF="${INPUT_REF:-main}"
+          echo "REPO=$REPO" >> "$GITHUB_ENV"
+          echo "REF=$REF" >> "$GITHUB_ENV"
+          if [ "$REPO" = "$CURRENT_REPO" ]; then
+            git clone --bare "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" source.git
+          else
+            git clone --bare "https://github.com/${REPO}.git" source.git
+          fi
+          git -C source.git rev-parse --verify "refs/heads/$REF"
+
+      - name: Create bundle
+        env:
+          MODE: ${{ inputs.mode }}
+          BASE: ${{ inputs.base }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: |
+          set -euo pipefail
+          cd source.git
+          HEAD_SHA=$(git rev-parse "refs/heads/$REF")
+          if [ "$MODE" = "incremental" ]; then
+            if [ -z "$BASE" ]; then
+              echo "::error::incremental 模式必须填写 base commit"
+              exit 1
+            fi
+            git rev-parse --verify "$BASE^{commit}" >/dev/null
+            if ! git merge-base --is-ancestor "$BASE" "refs/heads/$REF"; then
+              echo "::error::base ($BASE) 不是分支 $REF 的祖先提交"
+              exit 1
+            fi
+            if [ -z "$(git rev-list "$BASE..refs/heads/$REF")" ]; then
+              echo "::error::自 $BASE 以来没有新提交，无需增量打包"
+              exit 1
+            fi
+            git bundle create ../repo.bundle "$BASE..$REF"
+          else
+            git bundle create ../repo.bundle --all
+          fi
+          git bundle verify ../repo.bundle
+          cd ..
+          SLUG=$(printf '%s' "${REPO}-${REF}-${MODE}" | tr -c 'A-Za-z0-9._-' '-')
+          BUNDLE_NAME="${SLUG}.bundle"
+          mv repo.bundle "$BUNDLE_NAME"
+          SHA256=$(sha256sum "$BUNDLE_NAME" | cut -d' ' -f1)
+          SIZE=$(stat -c%s "$BUNDLE_NAME")
+          jq -n \
+            --arg request_id "$REQUEST_ID" \
+            --arg repo "$REPO" \
+            --arg ref "$REF" \
+            --arg mode "$MODE" \
+            --arg base "$BASE" \
+            --arg head "$HEAD_SHA" \
+            --arg bundle "$BUNDLE_NAME" \
+            --arg sha256 "$SHA256" \
+            --argjson size "$SIZE" \
+            --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{request_id:$request_id, repo:$repo, ref:$ref, mode:$mode, base:$base, head:$head, bundle:$bundle, sha256:$sha256, size:$size, created_at:$created_at}' \
+            > manifest.json
+          echo "BUNDLE_NAME=$BUNDLE_NAME" >> "$GITHUB_ENV"
+          echo "HEAD_SHA=$HEAD_SHA" >> "$GITHUB_ENV"
+          echo "SHA256=$SHA256" >> "$GITHUB_ENV"
+          echo "SIZE=$SIZE" >> "$GITHUB_ENV"
+
+      - name: Upload to fixed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG=bundles
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "📦 Repo bundles" \
+              --notes "由 build-bundle workflow 自动维护；同名产物每次运行覆盖。" \
+              --latest=false
+          gh release upload "$TAG" "$BUNDLE_NAME" manifest.json --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Summary
+        env:
+          MODE: ${{ inputs.mode }}
+          BASE: ${{ inputs.base }}
+        run: |
+          {
+            echo "## 📦 Bundle ready"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "| --- | --- |"
+            echo "| 仓库 | \`$REPO\` |"
+            echo "| 分支 | \`$REF\` |"
+            echo "| 模式 | \`$MODE\` ${BASE:+(base: \`$BASE\`)} |"
+            echo "| HEAD | \`$HEAD_SHA\` |"
+            echo "| 大小 | $SIZE bytes |"
+            echo "| SHA256 | \`$SHA256\` |"
+            echo ""
+            echo "下载: https://github.com/${GITHUB_REPOSITORY}/releases/download/bundles/${BUNDLE_NAME}"
+            echo ""
+            echo '```bash'
+            if [ "$MODE" = "incremental" ]; then
+              echo "# 增量：在已有本地仓库中拉取（本地必须已包含 base 提交）"
+              echo "git pull ${BUNDLE_NAME} ${REF}"
+            else
+              echo "# 全量：直接克隆"
+              echo "git clone ${BUNDLE_NAME} my-repo"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
