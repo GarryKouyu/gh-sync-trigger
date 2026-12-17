@@ -1,75 +1,297 @@
 <!DOCTYPE html>
 <html lang="zh">
-<head><meta charset="UTF-8"><title>GitHub 自动下载触发器</title></head>
-<body style="font-family: sans-serif; max-width: 560px; margin: 40px auto;">
-  <h3>GitHub → 本地自动下载同步</h3>
-  <div style="margin-bottom: 10px;">
-    <input id="repo" placeholder="owner/repo" style="width:200px">
-    <input id="branch" value="main" style="width:80px">
-    <input id="token" type="password" placeholder="PAT (私有库必填)" style="width:160px">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GitHub Bundle 同步触发器</title>
+<style>
+  :root { --accent:#2563eb; --border:#e5e7eb; --muted:#6b7280; --bg:#f6f7f9; }
+  * { box-sizing:border-box; }
+  body { font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+         background:var(--bg); color:#111827; margin:0; padding:24px 16px; }
+  .wrap { max-width:680px; margin:0 auto; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  .sub { color:var(--muted); font-size:13px; margin:0 0 20px; line-height:1.6; }
+  .card { background:#fff; border:1px solid var(--border); border-radius:12px; padding:20px; margin-bottom:16px; }
+  .card h2 { font-size:15px; margin:0 0 14px; }
+  label { display:block; font-size:13px; color:#374151; margin:12px 0 4px; }
+  input[type=text], input[type=password], select {
+    width:100%; padding:8px 10px; border:1px solid var(--border); border-radius:8px; font-size:14px; }
+  input:focus, select:focus { outline:2px solid var(--accent); outline-offset:-1px; border-color:transparent; }
+  .row { display:flex; gap:12px; } .row > div { flex:1; }
+  .hint { font-size:12px; color:var(--muted); margin-top:4px; line-height:1.5; }
+  .check { display:flex; align-items:center; gap:6px; font-size:13px; color:#374151; margin-top:8px; }
+  .btns { display:flex; gap:10px; margin-top:18px; }
+  button { border:0; border-radius:8px; padding:10px 18px; font-size:14px; cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; }
+  button.primary:disabled { background:#93c5fd; cursor:not-allowed; }
+  button.ghost { background:#fff; border:1px solid var(--border); color:#374151; }
+  button.ghost:disabled { opacity:.5; cursor:not-allowed; }
+  #status { font-size:13px; margin-top:12px; min-height:18px; }
+  #status.ok { color:#059669; } #status.err { color:#dc2626; } #status.busy { color:var(--accent); }
+  pre#log { background:#0f172a; color:#cbd5e1; font-size:12px; line-height:1.7; border-radius:8px;
+            padding:12px; height:220px; overflow:auto; margin:12px 0 0; white-space:pre-wrap; }
+  ul#assets { list-style:none; margin:0; padding:0; font-size:13px; }
+  ul#assets li { display:flex; justify-content:space-between; gap:10px; padding:8px 0; border-bottom:1px solid var(--border); }
+  ul#assets li:last-child { border-bottom:0; }
+  ul#assets a { color:var(--accent); text-decoration:none; word-break:break-all; }
+  ul#assets .meta { color:var(--muted); white-space:nowrap; }
+  details { font-size:12px; color:var(--muted); margin-top:10px; line-height:1.7; }
+  code { background:#f3f4f6; padding:1px 5px; border-radius:4px; font-size:12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>📦 GitHub Bundle 同步触发器</h1>
+  <p class="sub">选择模式 / Commit → 触发 GitHub Actions 生成 <code>.bundle</code> → 上传至固定 Release → 本页轮询完成后自动下载。<br>
+  全量包可直接 <code>git clone xxx.bundle</code>；增量包在已有仓库中 <code>git pull xxx.bundle 分支名</code>。</p>
+
+  <div class="card">
+    <h2>打包设置</h2>
+    <div class="row">
+      <div>
+        <label for="repo">目标仓库 (owner/name)</label>
+        <input type="text" id="repo" value="GarryKouyu/gh-sync-trigger">
+        <div class="hint">外部仓库需公开；本仓库可私有。</div>
+      </div>
+      <div>
+        <label for="ref">分支</label>
+        <input type="text" id="ref" value="main">
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label for="mode">模式</label>
+        <select id="mode">
+          <option value="full">全量（完整历史，可 clone）</option>
+          <option value="incremental">增量（自某 Commit 之后，可 pull）</option>
+        </select>
+      </div>
+      <div id="baseWrap" style="display:none">
+        <label for="base">起始 Commit（不含本身）</label>
+        <input type="text" id="base" placeholder="例如 548933a 或完整 SHA">
+      </div>
+    </div>
+    <label for="token">GitHub PAT（触发 Actions 必填）</label>
+    <input type="password" id="token" placeholder="github_pat_… 或 ghp_…" autocomplete="off">
+    <div class="check"><input type="checkbox" id="remember"><label for="remember" style="margin:0">记住 Token（保存在本浏览器 localStorage）</label></div>
+    <details>
+      <summary>Token 权限说明</summary>
+      Fine-grained PAT：对本仓库授予 <b>Actions: Read and write</b> 与 <b>Contents: Read</b>；
+      Classic PAT：勾选 <code>repo</code> 与 <code>workflow</code>。
+      Token 只从浏览器直接发往 api.github.com，不经过任何第三方。
+    </details>
+    <div class="btns">
+      <button class="primary" id="start">🚀 生成并下载</button>
+      <button class="ghost" id="cancel" disabled>取消轮询</button>
+    </div>
+    <div id="status"></div>
+    <pre id="log"></pre>
   </div>
-  <button id="start">开始监听 (每30秒)</button>
-  <button id="manual">立即下载一次</button>
-  <pre id="log" style="background:#f4f4f4; padding:12px; height:260px; overflow:auto;"></pre>
+
+  <div class="card">
+    <h2>现有产物（固定 Release: <code>bundles</code>）
+      <button class="ghost" id="refresh" style="float:right;padding:4px 12px;font-size:12px">刷新</button>
+    </h2>
+    <ul id="assets"><li>加载中…</li></ul>
+  </div>
+</div>
 
 <script>
-let lastSha = null, etag = null, timer = null;
-const log = (msg) => {
-  const el = document.getElementById('log');
-  el.textContent = `[${new Date().toLocaleTimeString()}] ${msg}\n` + el.textContent;
-};
+'use strict';
+// ===== 配置：Actions 与 Release 所在的工具仓库（即本页面所在仓库） =====
+const TOOL_REPO = 'GarryKouyu/gh-sync-trigger';
+const WORKFLOW  = 'build-bundle.yml';
+const TAG       = 'bundles';
+const API       = 'https://api.github.com';
 
-function triggerDownload(repo, branch) {
-  const a = document.createElement('a');
-  a.href = `https://github.com/${repo}/archive/refs/heads/${branch}.zip`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  log(`已触发下载: ${repo} (${branch})`);
+const $ = id => document.getElementById(id);
+const logEl = $('log'), statusEl = $('status');
+let cancelled = false, running = false;
+
+const log = msg => {
+  logEl.textContent = `[${new Date().toLocaleTimeString()}] ${msg}\n` + logEl.textContent;
+};
+const setStatus = (msg, kind) => { statusEl.textContent = msg; statusEl.className = kind || ''; };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const fmtSize = n => n > 1048576 ? (n/1048576).toFixed(1)+' MB' : n > 1024 ? (n/1024).toFixed(1)+' KB' : n+' B';
+
+function headers(json = true) {
+  const h = { 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+  const t = $('token').value.trim();
+  if (t) h['Authorization'] = 'Bearer ' + t;
+  if (json) h['Content-Type'] = 'application/json';
+  return h;
+}
+async function api(path, opts = {}) {
+  const res = await fetch(API + path, { ...opts, headers: headers(opts.body !== undefined) });
+  if (!res.ok) {
+    let detail = '';
+    try { detail = (await res.json()).message || ''; } catch {}
+    throw new Error(`HTTP ${res.status} ${detail}`.trim());
+  }
+  return res;
 }
 
-async function checkUpdate() {
-  const repo = document.getElementById('repo').value.trim();
-  const branch = document.getElementById('branch').value.trim();
-  const token = document.getElementById('token').value.trim();
-  if (!repo) return;
-
-  const headers = { 'Accept': 'application/vnd.github.v3+json' };
-  if (token) headers['Authorization'] = `Bearer ${token}`;
-  if (etag) headers['If-None-Match'] = etag;
-
+// ===== 设置持久化 =====
+const FIELDS = ['repo', 'ref', 'mode', 'base'];
+function saveSettings() {
+  const s = {};
+  FIELDS.forEach(k => s[k] = $(k).value);
+  s.remember = $('remember').checked;
+  if (s.remember) s.token = $('token').value;
+  localStorage.setItem('gh-bundle-settings', JSON.stringify(s));
+}
+function loadSettings() {
   try {
-    const res = await fetch(`https://api.github.com/repos/${repo}/commits/${branch}`, { headers });
-    if (res.status === 304) return;
-    if (!res.ok) return log(`检测失败: HTTP ${res.status}`);
+    const s = JSON.parse(localStorage.getItem('gh-bundle-settings') || '{}');
+    FIELDS.forEach(k => { if (s[k] !== undefined) $(k).value = s[k]; });
+    $('remember').checked = !!s.remember;
+    if (s.remember && s.token) $('token').value = s.token;
+  } catch {}
+  $('baseWrap').style.display = $('mode').value === 'incremental' ? '' : 'none';
+}
+FIELDS.concat(['token', 'remember']).forEach(k => $(k).addEventListener('change', saveSettings));
+$('mode').addEventListener('change', () => {
+  $('baseWrap').style.display = $('mode').value === 'incremental' ? '' : 'none';
+});
 
-    etag = res.headers.get('ETag');
-    const data = await res.json();
-    const newSha = data.sha;
-
-    if (newSha !== lastSha) {
-      log(`发现新提交: ${newSha.slice(0, 7)}`);
-      lastSha = newSha;
-      triggerDownload(repo, branch);
+// ===== 现有产物列表 =====
+async function loadAssets() {
+  const ul = $('assets');
+  try {
+    const res = await api(`/repos/${TOOL_REPO}/releases/tags/${TAG}`);
+    const rel = await res.json();
+    const items = rel.assets.filter(a => a.name !== 'manifest.json');
+    ul.innerHTML = items.length ? '' : '<li>暂无产物，先生成一次吧。</li>';
+    items.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    for (const a of items) {
+      const li = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = a.browser_download_url; link.textContent = a.name;
+      const meta = document.createElement('span');
+      meta.className = 'meta';
+      meta.textContent = `${fmtSize(a.size)} · ${new Date(a.updated_at).toLocaleString()}`;
+      li.append(link, meta); ul.appendChild(li);
     }
   } catch (e) {
-    log(`请求异常: ${e.message}`);
+    ul.innerHTML = '';
+    const li = document.createElement('li');
+    li.textContent = e.message.includes('404') ? '还没有产物（Release 尚未创建）。' : '加载失败: ' + e.message;
+    ul.appendChild(li);
+  }
+}
+$('refresh').onclick = loadAssets;
+
+// ===== 主流程 =====
+function nativeDownload(url, name) {
+  const a = document.createElement('a');
+  a.href = url; a.download = name || ''; a.rel = 'noopener';
+  document.body.appendChild(a); a.click(); a.remove();
+}
+
+async function findRun(requestId) {
+  const deadline = Date.now() + 90_000;
+  while (Date.now() < deadline) {
+    if (cancelled) throw new Error('已取消');
+    const res = await api(`/repos/${TOOL_REPO}/actions/workflows/${WORKFLOW}/runs?event=workflow_dispatch&per_page=30`);
+    const data = await res.json();
+    const run = data.workflow_runs.find(r => (r.display_title || '').includes(requestId));
+    if (run) return run;
+    log('等待运行出现在 API 中…');
+    await sleep(3000);
+  }
+  throw new Error('90 秒内未找到本次运行，请到 Actions 页面查看');
+}
+
+async function waitRun(run) {
+  const deadline = Date.now() + 15 * 60_000;
+  let last = '';
+  while (Date.now() < deadline) {
+    if (cancelled) throw new Error('已取消');
+    const res = await api(`/repos/${TOOL_REPO}/actions/runs/${run.id}`);
+    run = await res.json();
+    const state = `${run.status}/${run.conclusion || '…'}`;
+    if (state !== last) { log(`运行状态: ${state}`); last = state; }
+    if (run.status === 'completed') return run;
+    await sleep(4000);
+  }
+  throw new Error('等待超时（15 分钟），请到 Actions 页面查看');
+}
+
+async function fetchManifest() {
+  const res = await api(`/repos/${TOOL_REPO}/releases/tags/${TAG}`);
+  const rel = await res.json();
+  const m = rel.assets.find(a => a.name === 'manifest.json');
+  if (!m) throw new Error('Release 中没有 manifest.json');
+  const h = { 'Accept': 'application/octet-stream' };
+  const t = $('token').value.trim();
+  if (t) h['Authorization'] = 'Bearer ' + t;
+  const r = await fetch(m.url, { headers: h });
+  if (!r.ok) throw new Error('读取 manifest 失败: HTTP ' + r.status);
+  return { manifest: JSON.parse(await r.text()), release: rel };
+}
+
+async function start() {
+  const repo = $('repo').value.trim(), ref = $('ref').value.trim() || 'main';
+  const mode = $('mode').value, base = $('base').value.trim();
+  const token = $('token').value.trim();
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return setStatus('目标仓库格式应为 owner/name', 'err');
+  if (!token) return setStatus('触发 Actions 需要填写 PAT', 'err');
+  if (mode === 'incremental' && !base) return setStatus('增量模式必须填写起始 Commit', 'err');
+
+  saveSettings();
+  cancelled = false; running = true;
+  $('start').disabled = true; $('cancel').disabled = false;
+  const requestId = `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+  try {
+    setStatus('正在触发 workflow…', 'busy');
+    log(`触发: ${repo}@${ref} 模式=${mode}${base ? ' base=' + base : ''} (id=${requestId})`);
+    await api(`/repos/${TOOL_REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
+      method: 'POST',
+      body: JSON.stringify({
+        ref: 'main', // workflow 文件所在分支（工具仓库默认分支）
+        inputs: { request_id: requestId, repo, ref, mode, base }
+      })
+    });
+    log('已提交，等待 GitHub 调度…');
+
+    let run = await findRun(requestId);
+    log(`已定位运行 #${run.run_number}: ${run.html_url}`);
+    setStatus('打包中…（全量约 1 分钟）', 'busy');
+
+    run = await waitRun(run);
+    if (run.conclusion !== 'success') {
+      throw new Error(`运行结束但结论为 ${run.conclusion}，详情: ${run.html_url}`);
+    }
+
+    setStatus('打包完成，正在获取产物…', 'busy');
+    const { manifest, release } = await fetchManifest();
+    if (manifest.request_id !== requestId) {
+      throw new Error('产物已被更新的请求覆盖，请重新生成');
+    }
+    const asset = release.assets.find(a => a.name === manifest.bundle);
+    if (!asset) throw new Error('Release 中未找到产物 ' + manifest.bundle);
+    log(`产物: ${asset.name} (${fmtSize(asset.size)}) HEAD=${manifest.head.slice(0, 7)}`);
+    nativeDownload(asset.browser_download_url, asset.name);
+    setStatus(`✅ 已触发下载 ${asset.name}`, 'ok');
+    log('已触发浏览器下载。SHA256: ' + manifest.sha256);
+    loadAssets();
+  } catch (e) {
+    if (cancelled) { setStatus('已取消轮询（Actions 仍会继续运行）', ''); log('已取消'); }
+    else { setStatus('❌ ' + e.message, 'err'); log('错误: ' + e.message); }
+  } finally {
+    running = false;
+    $('start').disabled = false; $('cancel').disabled = true;
   }
 }
 
-document.getElementById('start').onclick = () => {
-  if (timer) clearInterval(timer);
-  lastSha = null;
-  log('启动监听...');
-  checkUpdate();
-  timer = setInterval(checkUpdate, 30000);
-};
+$('start').onclick = start;
+$('cancel').onclick = () => { cancelled = true; };
 
-document.getElementById('manual').onclick = () => {
-  const repo = document.getElementById('repo').value.trim();
-  const branch = document.getElementById('branch').value.trim();
-  if (repo) triggerDownload(repo, branch);
-};
+loadSettings();
+loadAssets();
 </script>
 </body>
 </html>
