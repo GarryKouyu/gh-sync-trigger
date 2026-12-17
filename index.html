@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head><meta charset="UTF-8"><title>GitHub 自动下载触发器</title></head>
+<body style="font-family: sans-serif; max-width: 560px; margin: 40px auto;">
+  <h3>GitHub → 本地自动下载同步</h3>
+  <div style="margin-bottom: 10px;">
+    <input id="repo" placeholder="owner/repo" style="width:200px">
+    <input id="branch" value="main" style="width:80px">
+    <input id="token" type="password" placeholder="PAT (私有库必填)" style="width:160px">
+  </div>
+  <button id="start">开始监听 (每30秒)</button>
+  <button id="manual">立即下载一次</button>
+  <pre id="log" style="background:#f4f4f4; padding:12px; height:260px; overflow:auto;"></pre>
+
+<script>
+let lastSha = null, etag = null, timer = null;
+const log = (msg) => {
+  const el = document.getElementById('log');
+  el.textContent = `[${new Date().toLocaleTimeString()}] ${msg}\n` + el.textContent;
+};
+
+function triggerDownload(repo, branch) {
+  const a = document.createElement('a');
+  a.href = `https://github.com/${repo}/archive/refs/heads/${branch}.zip`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  log(`已触发下载: ${repo} (${branch})`);
+}
+
+async function checkUpdate() {
+  const repo = document.getElementById('repo').value.trim();
+  const branch = document.getElementById('branch').value.trim();
+  const token = document.getElementById('token').value.trim();
+  if (!repo) return;
+
+  const headers = { 'Accept': 'application/vnd.github.v3+json' };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  if (etag) headers['If-None-Match'] = etag;
+
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/commits/${branch}`, { headers });
+    if (res.status === 304) return;
+    if (!res.ok) return log(`检测失败: HTTP ${res.status}`);
+
+    etag = res.headers.get('ETag');
+    const data = await res.json();
+    const newSha = data.sha;
+
+    if (newSha !== lastSha) {
+      log(`发现新提交: ${newSha.slice(0, 7)}`);
+      lastSha = newSha;
+      triggerDownload(repo, branch);
+    }
+  } catch (e) {
+    log(`请求异常: ${e.message}`);
+  }
+}
+
+document.getElementById('start').onclick = () => {
+  if (timer) clearInterval(timer);
+  lastSha = null;
+  log('启动监听...');
+  checkUpdate();
+  timer = setInterval(checkUpdate, 30000);
+};
+
+document.getElementById('manual').onclick = () => {
+  const repo = document.getElementById('repo').value.trim();
+  const branch = document.getElementById('branch').value.trim();
+  if (repo) triggerDownload(repo, branch);
+};
+</script>
+</body>
+</html>
