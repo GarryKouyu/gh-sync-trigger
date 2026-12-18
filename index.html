@@ -155,8 +155,9 @@ function loadSettings() {
     if (s.remember && s.token) $('token').value = s.token;
   } catch {}
   $('baseWrap').style.display = $('mode').value === 'incremental' ? '' : 'none';
-  const urlTool = new URLSearchParams(location.search).get('tool');
-  if (urlTool) { $('tool').value = urlTool; saveSettings(); }
+  const q = new URLSearchParams(location.search);
+  ['tool', 'repo', 'ref'].forEach(k => { if (q.get(k)) $(k).value = q.get(k); });
+  if (q.get('tool') || q.get('repo') || q.get('ref')) saveSettings();
 }
 FIELDS.concat(['token', 'remember']).forEach(k => $(k).addEventListener('change', saveSettings));
 $('mode').addEventListener('change', () => {
