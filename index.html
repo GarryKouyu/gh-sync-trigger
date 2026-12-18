@@ -48,6 +48,9 @@
 
   <div class="card">
     <h2>打包设置</h2>
+    <label for="tool">工具仓库（Actions 与 Release 所在）</label>
+    <input type="text" id="tool" value="GarryKouyu/gh-sync-trigger">
+    <div class="hint">同步私有仓库请填私有镜像仓库（如 GarryKouyu/gh-sync-private），bundle 不会公开。可用 URL 参数 ?tool=owner/repo 预设。</div>
     <div class="row">
       <div>
         <label for="repo">目标仓库 (owner/name)</label>
@@ -77,7 +80,7 @@
     <div class="check"><input type="checkbox" id="remember"><label for="remember" style="margin:0">记住 Token（保存在本浏览器 localStorage）</label></div>
     <details>
       <summary>Token 权限说明</summary>
-      须用<b>本仓库所有者账号（GarryKouyu）</b>创建；其他账号/组织的 fine-grained PAT 无法触发本仓库的 Actions。<br>
+      须用<b>工具仓库所有者账号</b>（默认 GarryKouyu）创建；其他账号/组织的 fine-grained PAT 无法触发它的 Actions。<br>
       Fine-grained PAT：对本仓库授予 <b>Actions: Read and write</b> 与 <b>Contents: Read</b>；
       Classic PAT：勾选 <code>repo</code> 与 <code>workflow</code>。
       Token 只从浏览器直接发往 api.github.com，不经过任何第三方。
@@ -101,7 +104,8 @@
 <script>
 'use strict';
 // ===== 配置：Actions 与 Release 所在的工具仓库（即本页面所在仓库） =====
-const TOOL_REPO = 'GarryKouyu/gh-sync-trigger';
+const DEFAULT_TOOL_REPO = 'GarryKouyu/gh-sync-trigger';
+const toolRepo = () => $('tool').value.trim() || DEFAULT_TOOL_REPO;
 const WORKFLOW  = 'build-bundle.yml';
 const TAG       = 'bundles';
 const API       = 'https://api.github.com';
@@ -135,7 +139,7 @@ async function api(path, opts = {}) {
 }
 
 // ===== 设置持久化 =====
-const FIELDS = ['repo', 'ref', 'mode', 'base'];
+const FIELDS = ['tool', 'repo', 'ref', 'mode', 'base'];
 function saveSettings() {
   const s = {};
   FIELDS.forEach(k => s[k] = $(k).value);
@@ -151,6 +155,8 @@ function loadSettings() {
     if (s.remember && s.token) $('token').value = s.token;
   } catch {}
   $('baseWrap').style.display = $('mode').value === 'incremental' ? '' : 'none';
+  const urlTool = new URLSearchParams(location.search).get('tool');
+  if (urlTool) { $('tool').value = urlTool; saveSettings(); }
 }
 FIELDS.concat(['token', 'remember']).forEach(k => $(k).addEventListener('change', saveSettings));
 $('mode').addEventListener('change', () => {
@@ -161,7 +167,7 @@ $('mode').addEventListener('change', () => {
 async function loadAssets() {
   const ul = $('assets');
   try {
-    const res = await api(`/repos/${TOOL_REPO}/releases/tags/${TAG}`);
+    const res = await api(`/repos/${toolRepo()}/releases/tags/${TAG}`);
     const rel = await res.json();
     const items = rel.assets.filter(a => a.name !== 'manifest.json');
     ul.innerHTML = items.length ? '' : '<li>暂无产物，先生成一次吧。</li>';
@@ -195,7 +201,7 @@ async function findRun(requestId) {
   const deadline = Date.now() + 90_000;
   while (Date.now() < deadline) {
     if (cancelled) throw new Error('已取消');
-    const res = await api(`/repos/${TOOL_REPO}/actions/workflows/${WORKFLOW}/runs?event=workflow_dispatch&per_page=30`);
+    const res = await api(`/repos/${toolRepo()}/actions/workflows/${WORKFLOW}/runs?event=workflow_dispatch&per_page=30`);
     const data = await res.json();
     const run = data.workflow_runs.find(r => (r.display_title || '').includes(requestId));
     if (run) return run;
@@ -210,7 +216,7 @@ async function waitRun(run) {
   let last = '';
   while (Date.now() < deadline) {
     if (cancelled) throw new Error('已取消');
-    const res = await api(`/repos/${TOOL_REPO}/actions/runs/${run.id}`);
+    const res = await api(`/repos/${toolRepo()}/actions/runs/${run.id}`);
     run = await res.json();
     const state = `${run.status}/${run.conclusion || '…'}`;
     if (state !== last) { log(`运行状态: ${state}`); last = state; }
@@ -221,7 +227,7 @@ async function waitRun(run) {
 }
 
 async function fetchManifest() {
-  const res = await api(`/repos/${TOOL_REPO}/releases/tags/${TAG}`);
+  const res = await api(`/repos/${toolRepo()}/releases/tags/${TAG}`);
   const rel = await res.json();
   const m = rel.assets.find(a => a.name === 'manifest.json');
   if (!m) throw new Error('Release 中没有 manifest.json');
@@ -238,6 +244,7 @@ async function start() {
   const mode = $('mode').value, base = $('base').value.trim();
   const token = $('token').value.trim();
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) return setStatus('目标仓库格式应为 owner/name', 'err');
+  if (!/^[\w.-]+\/[\w.-]+$/.test(toolRepo())) return setStatus('工具仓库格式应为 owner/name', 'err');
   if (!token) return setStatus('触发 Actions 需要填写 PAT', 'err');
   if (mode === 'incremental' && !base) return setStatus('增量模式必须填写起始 Commit', 'err');
 
@@ -248,8 +255,8 @@ async function start() {
 
   try {
     setStatus('正在触发 workflow…', 'busy');
-    log(`触发: ${repo}@${ref} 模式=${mode}${base ? ' base=' + base : ''} (id=${requestId})`);
-    await api(`/repos/${TOOL_REPO}/actions/workflows/${WORKFLOW}/dispatches`, {
+    log(`触发: [${toolRepo()}] ${repo}@${ref} 模式=${mode}${base ? ' base=' + base : ''} (id=${requestId})`);
+    await api(`/repos/${toolRepo()}/actions/workflows/${WORKFLOW}/dispatches`, {
       method: 'POST',
       body: JSON.stringify({
         ref: 'main', // workflow 文件所在分支（工具仓库默认分支）
