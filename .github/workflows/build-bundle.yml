@@ -46,6 +46,7 @@ jobs:
       - name: Clone source (full history)
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET_TOKEN: ${{ secrets.TARGET_REPO_TOKEN }}
           INPUT_REPO: ${{ inputs.repo }}
           INPUT_REF: ${{ inputs.ref }}
           CURRENT_REPO: ${{ github.repository }}
@@ -57,6 +58,10 @@ jobs:
           echo "REF=$REF" >> "$GITHUB_ENV"
           if [ "$REPO" = "$CURRENT_REPO" ]; then
             git clone --bare "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" source.git
+          elif [ -n "$TARGET_TOKEN" ]; then
+            # 外部私有仓库：token 放认证头而非 URL，避免报错时泄漏进日志
+            AUTH=$(printf 'x-access-token:%s' "$TARGET_TOKEN" | base64 -w0)
+            git -c http.extraHeader="Authorization: Basic $AUTH" clone --bare "https://github.com/${REPO}.git" source.git
           else
             git clone --bare "https://github.com/${REPO}.git" source.git
           fi

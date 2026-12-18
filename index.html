@@ -52,7 +52,7 @@
       <div>
         <label for="repo">目标仓库 (owner/name)</label>
         <input type="text" id="repo" value="GarryKouyu/gh-sync-trigger">
-        <div class="hint">外部仓库需公开；本仓库可私有。</div>
+        <div class="hint">外部私有仓库需先在工具仓库配置 TARGET_REPO_TOKEN secret（对该仓库有 Contents:Read）。</div>
       </div>
       <div>
         <label for="ref">分支</label>
@@ -77,6 +77,7 @@
     <div class="check"><input type="checkbox" id="remember"><label for="remember" style="margin:0">记住 Token（保存在本浏览器 localStorage）</label></div>
     <details>
       <summary>Token 权限说明</summary>
+      须用<b>本仓库所有者账号（GarryKouyu）</b>创建；其他账号/组织的 fine-grained PAT 无法触发本仓库的 Actions。<br>
       Fine-grained PAT：对本仓库授予 <b>Actions: Read and write</b> 与 <b>Contents: Read</b>；
       Classic PAT：勾选 <code>repo</code> 与 <code>workflow</code>。
       Token 只从浏览器直接发往 api.github.com，不经过任何第三方。
